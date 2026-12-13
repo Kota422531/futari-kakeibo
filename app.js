@@ -126,6 +126,14 @@ const DEFAULTS = {
     { id: 'gift', name: '交際', living: false },
     { id: 'other', name: 'その他', living: false }
   ],
+  tripCategories: [
+    { id: 'tstay', name: 'ホテル代' },
+    { id: 'tfood', name: '食事代' },
+    { id: 'tgift', name: 'お土産代' },
+    { id: 'tmove', name: '交通費' },
+    { id: 'tfun', name: '観光・体験' },
+    { id: 'tother', name: 'その他' }
+  ],
   purposes: [
     { id: 'living', name: '生活費', living: true },
     { id: 'saving', name: '貯金', living: false },
@@ -140,7 +148,7 @@ const state = {
   settingsRaw: null, trips: [], month: today().slice(0, 7), book: 'daily', monthEntries: null,
   tab: 'month', tripId: null, tripEntries: null,
   diff: { from: Calc.shiftMonth(today().slice(0, 7), -5), to: today().slice(0, 7), rows: null },
-  me: LS.get('kakeibo-me', 'a'), listSort: LS.get('kakeibo-sort', 'created'), listBy: 'all',
+  me: LS.get('kakeibo-me', 'a'), listSort: LS.get('kakeibo-sort', 'created'), dateDir: LS.get('kakeibo-datedir', 'desc'), listBy: 'all',
   seenBase: LS.get('kakeibo-seen', 0), openedAt: Date.now(), draft: null, form: null, scanning: false, model: null, receiptOn: false
 };
 const S = () => {
@@ -149,6 +157,8 @@ const S = () => {
     members: (r.members && r.members.length === 2) ? r.members : DEFAULTS.members,
     categories: (r.categories && r.categories.length) ? r.categories : DEFAULTS.categories,
     purposes: (r.purposes && r.purposes.length) ? r.purposes : DEFAULTS.purposes,
+    tripCategories: (r.tripCategories && r.tripCategories.length) ? r.tripCategories : DEFAULTS.tripCategories,
+    templates: Array.isArray(r.templates) ? r.templates : [],
     notify: { detail: !(r.notify && r.notify.detail === false) }
   };
 };
@@ -256,18 +266,20 @@ function itemRow(e, opt = {}) {
   const title = entryTitle(e);
   const by = Calc.registrantOf(e);
   const isNew = by !== state.me && (e.createdAt || 0) > state.seenBase;
-  const meta = [`<span class="payer"><i class="dot" style="background:${color(e.payer)}"></i>${esc(nameOf(e.payer))}${e.kind === 'in' ? 'が入金' : 'が支払い'}</span>`];
+  const meta = [];
+  if (e.store) meta.push(`<span class="store">${esc(e.store)}</span>`);
+  meta.push(`<span class="payer"><i class="dot" style="background:${color(e.payer)}"></i>${esc(nameOf(e.payer))}${e.kind === 'in' ? 'が入金' : 'が支払い'}</span>`);
   if (by !== e.payer) meta.push('登録 ' + esc(nameOf(by)));
   if (opt.useDate) meta.push('使った日 ' + Number(e.date.slice(5, 7)) + '/' + Number(e.date.slice(8)));
   if (opt.time && e.createdAt) meta.push(hm(e.createdAt) + ' 登録');
   if (e.trip) meta.push('旅 ' + esc(tripName(e.trip)));
   if (e.kind === 'out') meta.push(e.receipt ? '証憑あり' : '証憑なし');
-  if (e.memo) meta.push(esc(e.memo));
   return `<button class="item ${e.kind}" data-act="edit:${esc(e.id)}"><span class="cat">${esc(title)}${isNew ? '<i class="tag new">新着</i>' : ''}</span><span class="fig amt">${e.kind === 'in' ? '+' : ''}${Calc.yen(e.amount)}</span><span class="meta">${meta.join('<span aria-hidden="true">/</span>')}</span></button>`;
 }
-function groupByDay(list) {
+function groupByDay(list, dir = 'desc') {
   const g = {}; list.forEach(e => { (g[e.date] = g[e.date] || []).push(e) });
-  return Object.keys(g).sort().reverse().map(d => `<div class="day"><h3>${jpDate(d)}</h3>${g[d].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(itemRow).join('')}</div>`).join('');
+  const asc = dir === 'asc', days = Object.keys(g).sort(); if (!asc) days.reverse();
+  return days.map(d => `<div class="day"><h3>${jpDate(d)}</h3>${g[d].sort((a, b) => asc ? (a.createdAt || 0) - (b.createdAt || 0) : (b.createdAt || 0) - (a.createdAt || 0)).map(e => itemRow(e)).join('')}</div>`).join('');
 }
 function groupByCreated(list) {
   const g = []; Calc.sortByCreated(list).forEach(e => { const k = e.createdAt ? mdOf(e.createdAt) : '登録日不明'; const last = g[g.length - 1]; if (last && last.k === k) last.items.push(e); else g.push({ k, items: [e] }) });
@@ -278,11 +290,12 @@ function viewList() {
   const s = S(), chips = bookChips(all);
   const list = Calc.filterBy(Calc.filterBook(all, state.book), state.listBy);
   const sum = Calc.summarize(list, s);
-  const who = [['all', 'ふたりとも'], ...s.members.map(m => [m.id, m.name + 'の登録'])];
-  const ctl = `<div class="seg" role="group" aria-label="登録した人">${who.map(([id, l]) => `<button class="chip" data-act="lby:${id}" aria-pressed="${state.listBy === id}">${id === 'all' ? '' : `<i class="dot" style="background:${color(id)};margin-right:6px"></i>`}${esc(l)}</button>`).join('')}</div>
-  <div class="sortbar"><span>並び順</span><button class="tab2" data-act="lsort:created" aria-pressed="${state.listSort === 'created'}">登録した順</button><button class="tab2" data-act="lsort:date" aria-pressed="${state.listSort === 'date'}">使った日順</button></div>`;
+  const who = [['all', 'ふたりとも'], ...s.members.map(m => [m.id, m.name + 'が支払い'])];
+  const ctl = `<div class="seg" role="group" aria-label="支払った人">${who.map(([id, l]) => `<button class="chip" data-act="lby:${id}" aria-pressed="${state.listBy === id}">${id === 'all' ? '' : `<i class="dot" style="background:${color(id)};margin-right:6px"></i>`}${esc(l)}</button>`).join('')}</div>
+  <div class="sortbar"><span>並び順</span><button class="tab2" data-act="lsort:created" aria-pressed="${state.listSort === 'created'}">登録した順</button><button class="tab2" data-act="lsort:date" aria-pressed="${state.listSort === 'date'}">使った日順</button></div>
+  ${state.listSort === 'date' ? `<div class="sortbar"><span>使った日</span><button class="tab2" data-act="ldir:asc" aria-pressed="${state.dateDir === 'asc'}">月初から</button><button class="tab2" data-act="ldir:desc" aria-pressed="${state.dateDir !== 'asc'}">月末から</button></div>` : ''}`;
   const head = list.length ? `<p class="note">${list.length}件 / 支出 ${Calc.yen(sum.totalOut)} / 入金 ${Calc.yen(sum.totalIn)}</p>` : '';
-  const body = !list.length ? '<p class="empty">この条件の記録はまだありません。</p>' : state.listSort === 'created' ? groupByCreated(list) : groupByDay(list);
+  const body = !list.length ? '<p class="empty">この条件の記録はまだありません。</p>' : state.listSort === 'created' ? groupByCreated(list) : groupByDay(list, state.dateDir);
   return `<section class="tripcover"><h1>${jpMonth(state.month)}の明細</h1></section>${chips}${ctl}${head}${body}`;
 }
 function viewEase() {
@@ -328,7 +341,7 @@ function viewTrips() {
     <section class="sec"><h2>使ったお金</h2>${catBars(sum, s, false) || '<p class="note">支出の記録はまだありません。</p>'}</section>
     <section class="sec"><h2>ふたりの支払い</h2>${payerBlock(sum, s)}
       ${tot ? `<p class="note">半分ずつにするなら、${diffA === 0 ? '精算は不要です。' : `${esc(diffA > 0 ? B.name : A.name)}さんから${esc(diffA > 0 ? A.name : B.name)}さんへ ${Calc.yen(diffA)}。`}</p>` : ''}</section>
-    <section class="sec"><h2>明細</h2>${list.length ? groupByDay(list) : '<p class="note">「記録する」で旅の支出を追加すると、ここに並びます。</p>'}</section>
+    <section class="sec"><h2>明細</h2>${list.length ? groupByDay(list, 'asc') : '<p class="note">「記録する」で旅の支出を追加すると、ここに並びます。</p>'}</section>
     <div class="actions"><button class="btn warn" data-act="trip-delete">この旅を削除</button></div>`;
   }
   const trips = [...state.trips].sort((a, b) => (b.start || '').localeCompare(a.start || ''));
@@ -344,7 +357,7 @@ function viewSettings() {
   if (!state.draft) state.draft = JSON.parse(JSON.stringify(S()));
   const d = state.draft;
   const row = (kind, x, i) => `<div class="setrow"><input class="inp" data-set="${kind}-name" data-i="${i}" value="${esc(x.name)}" maxlength="30" aria-label="名前">
-    <label class="chk"><input type="checkbox" data-set="${kind}-living" data-i="${i}" ${x.living ? 'checked' : ''}>生活費</label>
+    ${kind === 'trip' ? '<span></span>' : `<label class="chk"><input type="checkbox" data-set="${kind}-living" data-i="${i}" ${x.living ? 'checked' : ''}>生活費</label>`}
     <button class="x" data-act="set-del:${kind}:${i}" aria-label="${esc(x.name)}を削除">×</button></div>`;
   const share = Store.mode === 'cloud' ? `<section class="sec"><h2>ふたりで共有する</h2>
     <p class="note">このリンクを開いた人は、誰でもこの家計簿を見て書き込めます。ふたり以外には送らないでください。</p>
@@ -359,55 +372,115 @@ function viewSettings() {
   <section class="sec"><h2>支出の項目</h2><p class="note">「生活費」に印をつけた項目が、生活費のゆとりの計算に入ります。</p>
     <div style="margin-top:10px">${d.categories.map((c, i) => row('cat', c, i)).join('')}</div>
     <button class="link" data-act="set-add:cat">項目を追加</button></section>
+  <section class="sec"><h2>旅の項目</h2><p class="note">集計先を「旅」にしたときに選べる項目です。</p>
+    <div style="margin-top:10px">${d.tripCategories.map((c, i) => row('trip', c, i)).join('')}</div>
+    <button class="link" data-act="set-add:trip">項目を追加</button></section>
   <section class="sec"><h2>入金の用途</h2><p class="note">「生活費」に印をつけた用途の入金が、生活費のゆとりの計算に入ります。</p>
     <div style="margin-top:10px">${d.purposes.map((p, i) => row('pur', p, i)).join('')}</div>
     <button class="link" data-act="set-add:pur">用途を追加</button></section>
   <div class="actions"><button class="btn ghost" data-act="set-reset">変更を取り消す</button><button class="btn" data-act="set-save">設定を保存</button></div>
+  ${viewTemplates()}
   ${Store.mode === 'cloud' ? `<section class="sec"><h2>この端末の接続</h2><p class="note">接続を解除しても、家計簿のデータは消えません。共有リンクを開けば、また戻れます。</p>
     <div class="btnrow"><button class="btn warn" data-act="hh-leave">この端末の接続を解除</button></div></section>` : ''}`;
+}
+function tplSummary(t) {
+  const s = S();
+  const what = t.kind === 'in' ? '入金 ' + ((Calc.purOf(s, t.purpose) || {}).name || 'その他') : ((Calc.catOf(s, t.cat) || {}).name || '未分類');
+  return [what, t.amount ? Calc.yen(t.amount) : '金額なし', t.payer ? nameOf(t.payer) : '', t.store || ''].filter(Boolean).join(' / ');
+}
+function viewTemplates() {
+  const list = S().templates;
+  return `<section class="sec"><h2>記録のテンプレ</h2>
+    <p class="note">毎月の生活費の入金など、決まった記録をテンプレにしておくと、記録画面でひと押しで金額・メモなどが入ります。変更は自動で保存されます。</p>
+    <div style="margin-top:10px">${list.length ? list.map(t => `<button class="trip" data-act="tpl-edit:${esc(t.id)}"><span><span class="nm" style="font-size:16px">${esc(t.name)}</span><br><span class="dt">${esc(tplSummary(t))}</span></span><span class="dt">直す ›</span></button>`).join('') : '<p class="note">まだテンプレはありません。</p>'}</div>
+    <div class="btnrow"><button class="btn ghost" data-act="tpl-new:in">入金のテンプレをつくる</button><button class="btn ghost" data-act="tpl-new:out">支出のテンプレをつくる</button></div></section>`;
 }
 
 /* ---------- 記録シート ---------- */
 function tripForDate(d) { const t = state.trips.find(t => t.start && d >= t.start && d <= (t.end || t.start)); return t ? t.id : '' }
-function openSheet(entry) {
+/* 集計先が旅なら旅の項目、そうでなければ日々の項目 */
+function catsFor(f) { const s = S(); return f.trip ? s.tripCategories : s.categories }
+function fixCat(f) { const l = catsFor(f); if (!l.find(c => c.id === f.cat)) f.cat = l[0].id }
+function openSheet(entry, tpl) {
   const s = S();
-  if (entry) state.form = Object.assign({}, entry, { tripTouched: true });
+  if (tpl !== undefined) {
+    /* テンプレをつくる・直す */
+    state.form = tpl ? Object.assign({}, tpl, { tplMode: true, tplId: tpl.id, amount: tpl.amount ? String(tpl.amount) : '', trip: '' })
+      : { tplMode: true, tplId: null, name: '', kind: entry || 'in', amount: '', cat: s.categories[0].id, purpose: s.purposes[0].id, payer: state.me, memo: '', store: '', trip: '' };
+    if (!state.form.cat) state.form.cat = s.categories[0].id;
+    if (!state.form.purpose) state.form.purpose = s.purposes[0].id;
+  } else if (entry) state.form = Object.assign({ store: '' }, entry, { tripTouched: true });
   else {
     const d = state.month === today().slice(0, 7) ? today() : state.month + '-01';
     const tr = state.tab === 'trips' && state.tripId ? state.tripId : (state.book !== 'daily' && state.book !== 'all' ? state.book : tripForDate(d));
-    state.form = { kind: 'out', amount: '', date: d, cat: s.categories[0].id, purpose: s.purposes[0].id, payer: state.me, memo: '', receipt: false, trip: tr, tripTouched: false };
+    state.form = { kind: 'out', amount: '', date: d, cat: '', purpose: s.purposes[0].id, payer: state.me, memo: '', store: '', receipt: true, trip: tr, tripTouched: false };
+    fixCat(state.form);
   }
   renderSheet(); $('#sheet').classList.add('open'); $('#scrim').classList.add('open');
-  if (!entry) setTimeout(() => { const a = $('#f-amount'); if (a) a.focus() }, 300);
+  if (!entry && tpl === undefined) setTimeout(() => { const a = $('#f-amount'); if (a) a.focus() }, 300);
 }
 function closeSheet() { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); $('#sheet').classList.remove('open'); $('#scrim').classList.remove('open'); state.form = null }
 function syncForm() {
   const f = state.form; if (!f) return;
-  const a = $('#f-amount'), d = $('#f-date'), m = $('#f-memo'), t = $('#f-trip');
-  if (a) f.amount = a.value; if (d) f.date = d.value; if (m) f.memo = m.value; if (t) f.trip = t.value;
+  const a = $('#f-amount'), d = $('#f-date'), m = $('#f-memo'), t = $('#f-trip'), st = $('#f-store'), n = $('#f-name');
+  if (a) f.amount = a.value; if (d) f.date = d.value; if (m) f.memo = m.value; if (t) f.trip = t.value; if (st) f.store = st.value; if (n) f.name = n.value;
+}
+function applyTemplate(t) {
+  const f = state.form; if (!f || !t) return;
+  syncForm();
+  f.kind = t.kind === 'in' ? 'in' : 'out';
+  f.amount = t.amount ? String(t.amount) : '';
+  if (f.kind === 'in') { if (t.purpose) f.purpose = t.purpose } else { if (t.cat) f.cat = t.cat; else fixCat(f); f.receipt = true }
+  f.payer = t.payer || state.me;
+  f.memo = t.memo || ''; f.store = t.store || '';
+  if (!f.id) { f.trip = ''; f.tripTouched = true }   // テンプレは日々の暮らしに記録する(旅にしたいときは集計先で選び直す)
+  if (f.kind === 'out' && !Calc.catOf(S(), f.cat)) fixCat(f);
+  renderSheet(); toast(`「${t.name}」を入れました。日付を確かめて記録してください`);
 }
 function renderSheet() {
   const f = state.form, s = S(); if (!f) return;
-  const out = f.kind === 'out', editing = !!f.id;
+  const out = f.kind === 'out', editing = !!f.id, tm = !!f.tplMode;
+  let cats = catsFor(f);
+  if (out && f.cat && !cats.find(c => c.id === f.cat)) { const c = Calc.catOf(s, f.cat); if (c) cats = [c, ...cats] }
+  const tpls = !tm && !editing ? s.templates : [];
   $('#sheet').innerHTML = `<div class="grab"></div>
-  <div class="sheethead"><h2>${editing ? '記録を直す' : '記録する'}</h2><button class="x" data-act="sheet-close" aria-label="閉じる">×</button></div>
+  <div class="sheethead"><h2>${tm ? (f.tplId ? 'テンプレを直す' : 'テンプレをつくる') : editing ? '記録を直す' : '記録する'}</h2><button class="x" data-act="sheet-close" aria-label="閉じる">×</button></div>
+  ${tpls.length ? `<div class="field"><span class="lab">テンプレから入力</span><div class="chips">${tpls.map(t => `<button class="chip" data-act="f-tpl:${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div></div>` : ''}
+  ${tm ? `<div class="field"><label for="f-name">テンプレの名前</label><input class="inp" id="f-name" maxlength="30" placeholder="例:毎月の生活費" value="${esc(f.name || '')}"></div>` : ''}
   <div class="chips" style="margin-top:14px"><button class="chip" data-act="f-kind:out" aria-pressed="${out}">支出</button><button class="chip" data-act="f-kind:in" aria-pressed="${!out}">入金</button></div>
-  ${out && state.receiptOn && !editing ? `<button class="scan" data-act="scan" ${state.scanning ? 'disabled' : ''}>${state.scanning ? 'レシートを読み取っています…' : 'レシートを撮って読み取る'}</button>` : ''}
-  <div class="field"><label for="f-amount">金額</label><div class="amount"><span>¥</span><input id="f-amount" inputmode="numeric" autocomplete="off" placeholder="0" value="${esc(f.amount ? Calc.toInt(f.amount).toLocaleString('ja-JP') : '')}"></div></div>
-  <div class="field"><label for="f-date">日付</label><input class="inp" type="date" id="f-date" value="${esc(f.date)}"></div>
-  <div class="field"><span class="lab">${out ? '項目' : '用途'}</span><div class="chips">${out ? s.categories.map(c => `<button class="chip" data-act="f-cat:${esc(c.id)}" aria-pressed="${f.cat === c.id}">${esc(c.name)}</button>`).join('') : s.purposes.map(p => `<button class="chip" data-act="f-pur:${esc(p.id)}" aria-pressed="${f.purpose === p.id}">${esc(p.name)}</button>`).join('')}</div></div>
+  ${out && state.receiptOn && !editing && !tm ? `<button class="scan" data-act="scan" ${state.scanning ? 'disabled' : ''}>${state.scanning ? 'レシートを読み取っています…' : 'レシートを撮って読み取る'}</button>` : ''}
+  <div class="field"><label for="f-amount">金額${tm ? '(空欄なら毎回入力)' : ''}</label><div class="amount"><span>¥</span><input id="f-amount" inputmode="numeric" autocomplete="off" placeholder="0" value="${esc(f.amount ? Calc.toInt(f.amount).toLocaleString('ja-JP') : '')}"></div></div>
+  ${tm ? '' : `<div class="field"><label for="f-date">日付</label><input class="inp" type="date" id="f-date" value="${esc(f.date)}"></div>`}
+  ${tm || !out ? '' : `<div class="field"><label for="f-trip">集計先</label><select class="inp" id="f-trip"><option value="">日々の暮らし</option>${state.trips.map(t => `<option value="${esc(t.id)}" ${f.trip === t.id ? 'selected' : ''}>旅 ${esc(t.name)}</option>`).join('')}</select></div>`}
+  <div class="field"><span class="lab">${out ? (f.trip ? '旅の項目' : '項目') : '用途'}</span><div class="chips">${out ? cats.map(c => `<button class="chip" data-act="f-cat:${esc(c.id)}" aria-pressed="${f.cat === c.id}">${esc(c.name)}</button>`).join('') : s.purposes.map(p => `<button class="chip" data-act="f-pur:${esc(p.id)}" aria-pressed="${f.purpose === p.id}">${esc(p.name)}</button>`).join('')}</div></div>
   <div class="field"><span class="lab">${out ? '支払った人' : '入金した人'}</span><div class="chips">${s.members.map(m => `<button class="chip" data-act="f-payer:${m.id}" aria-pressed="${f.payer === m.id}"><i class="dot" style="background:${color(m.id)};margin-right:6px"></i>${esc(m.name)}</button>`).join('')}</div></div>
-  <div class="field"><label for="f-trip">集計先</label><select class="inp" id="f-trip"><option value="">日々の暮らし</option>${state.trips.map(t => `<option value="${esc(t.id)}" ${f.trip === t.id ? 'selected' : ''}>旅 ${esc(t.name)}</option>`).join('')}</select></div>
-  ${out ? `<div class="toggle"><span>証憑(レシート・領収書)あり</span><button class="sw" role="switch" aria-checked="${!!f.receipt}" data-act="f-receipt" aria-label="証憑あり"></button></div>` : ''}
-  <div class="field"><label for="f-memo">メモ</label><textarea class="inp" id="f-memo" rows="2" maxlength="200" placeholder="お店や中身など">${esc(f.memo)}</textarea></div>
-  <div class="actions">${editing ? '<button class="btn warn" data-act="f-delete">削除</button>' : '<span></span>'}<button class="btn" data-act="f-save">${editing ? '更新する' : '記録する'}</button></div>`;
+  ${tm || out ? '' : `<div class="field"><label for="f-trip">集計先</label><select class="inp" id="f-trip"><option value="">日々の暮らし</option>${state.trips.map(t => `<option value="${esc(t.id)}" ${f.trip === t.id ? 'selected' : ''}>旅 ${esc(t.name)}</option>`).join('')}</select></div>`}
+  ${out && !tm ? `<div class="toggle"><span>証憑(レシート・領収書)あり</span><button class="sw" role="switch" aria-checked="${!!f.receipt}" data-act="f-receipt" aria-label="証憑あり"></button></div>` : ''}
+  <div class="field"><label for="f-store">店名</label><input class="inp" id="f-store" maxlength="60" autocomplete="off" placeholder="例:イオン古川店" value="${esc(f.store || '')}"></div>
+  <div class="field"><label for="f-memo">メモ(明細の一覧には表示されません)</label><textarea class="inp" id="f-memo" rows="2" maxlength="200" placeholder="中身や覚え書きなど">${esc(f.memo)}</textarea></div>
+  ${!tm && !editing ? '<button class="link" data-act="f-to-tpl">この内容をテンプレに保存</button>' : ''}
+  <div class="actions">${tm ? (f.tplId ? '<button class="btn warn" data-act="tpl-delete">テンプレを削除</button>' : '<span></span>') : editing ? '<button class="btn warn" data-act="f-delete">削除</button>' : '<span></span>'}<button class="btn" data-act="f-save">${tm ? 'テンプレを保存' : editing ? '更新する' : '記録する'}</button></div>`;
+}
+async function saveTemplate(name) {
+  syncForm(); const f = state.form;
+  name = String(name || '').trim().slice(0, 30);
+  if (!name) { toast('テンプレの名前を入れてください'); return false }
+  const t = { id: f.tplId || ('t' + Date.now().toString(36)), name, kind: f.kind, amount: Calc.toInt(f.amount), payer: f.payer || state.me, memo: (f.memo || '').slice(0, 200), store: (f.store || '').trim().slice(0, 60) };
+  if (f.kind === 'in') t.purpose = f.purpose; else t.cat = f.cat;
+  if (!f.tplId && S().templates.length >= 30) { toast('テンプレは30件までです'); return false }
+  try {
+    await saveSettingsWith(x => { x.templates = x.templates || []; const i = x.templates.findIndex(y => y.id === t.id); if (i >= 0) x.templates[i] = t; else x.templates.push(t) });
+    toast(`テンプレ「${name}」を保存しました`); return true;
+  } catch (e) { toast(errMsg(e)); return false }
 }
 async function saveForm() {
-  syncForm(); const f = state.form, amt = Calc.toInt(f.amount);
+  syncForm(); const f = state.form;
+  if (f.tplMode) { if (await saveTemplate(f.name)) closeSheet(); return }
+  const amt = Calc.toInt(f.amount);
   if (!amt) { toast('金額を入れてください'); return }
   if (amt > 100000000) { toast('金額が大きすぎます'); return }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) { toast('日付を選んでください'); return }
-  const data = { kind: f.kind, amount: amt, date: f.date, month: f.date.slice(0, 7), payer: f.payer, memo: (f.memo || '').slice(0, 200), trip: f.trip || '', createdAt: f.createdAt || Date.now() };
+  const data = { kind: f.kind, amount: amt, date: f.date, month: f.date.slice(0, 7), payer: f.payer, memo: (f.memo || '').slice(0, 200), store: (f.store || '').trim().slice(0, 60), trip: f.trip || '', createdAt: f.createdAt || Date.now() };
   if (f.kind === 'out') { data.cat = f.cat; data.receipt = !!f.receipt } else { data.purpose = f.purpose }
   data.by = f.by || state.me;
   const btn = document.querySelector('[data-act="f-save"]'); if (btn) btn.disabled = true;
@@ -449,7 +522,7 @@ async function scanReceipt(file) {
   const s = S();
   const prompt = `添付画像は日本のレシートです。読み取って、次の形のJSONだけを返してください。
 {"date":"YYYY-MM-DD または null","total":税込合計金額の整数(円) または null,"store":"店名(なければ空文字)","summary":"主な品目を20字以内で","category":"次のidから最も近いもの1つ"}
-category の候補: ${s.categories.map(c => `${c.id}=${c.name}`).join(', ')}
+category の候補: ${catsFor(state.form).map(c => `${c.id}=${c.name}`).join(', ')}
 年が書かれていない場合は ${today().slice(0, 4)} 年とします。読めない項目は null にしてください。`;
   try {
     const img = await shrink(file);
@@ -458,9 +531,10 @@ category の候補: ${s.categories.map(c => `${c.id}=${c.name}`).join(', ')}
     const f = state.form; if (!f) return;
     if (!r) throw Object.assign(new Error('json'), { code: 'invalid_json' });
     if (Number.isFinite(Number(r.total)) && Number(r.total) > 0) f.amount = String(Math.round(Number(r.total)));
-    if (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) { f.date = r.date; if (!f.tripTouched) f.trip = tripForDate(r.date) }
-    if (s.categories.find(c => c.id === r.category)) f.cat = r.category;
-    const memo = [r.store, r.summary].filter(Boolean).join(' ').slice(0, 200); if (memo) f.memo = memo;
+    if (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) { f.date = r.date; if (!f.tripTouched) { f.trip = tripForDate(r.date); fixCat(f) } }
+    if (catsFor(f).find(c => c.id === r.category)) f.cat = r.category;
+    if (r.store) f.store = String(r.store).slice(0, 60);
+    if (r.summary) f.memo = String(r.summary).slice(0, 200);
     f.receipt = true;
     toast('読み取りました。内容を確かめてから記録してください');
   } catch (e) {
@@ -487,7 +561,7 @@ async function notifyPartner(data) {
   if (!partner || !partner.topic) return;
   const who = nameOf(state.me) + 'さんが記録しました';
   const msg = s.notify.detail
-    ? `${entryTitle(data)} ${Calc.yen(data.amount)}${data.trip ? '(旅 ' + tripName(data.trip) + ')' : ''}${data.memo ? '\n' + data.memo : ''}`
+    ? `${entryTitle(data)} ${Calc.yen(data.amount)}${data.trip ? '(旅 ' + tripName(data.trip) + ')' : ''}${data.store ? '\n' + data.store : ''}${data.memo ? '\n' + data.memo : ''}`
     : 'アプリを開いて確認してください';
   try { await ntfyPost(partner.topic, who, msg) } catch (e) { console.warn('通知を送れませんでした', e) }
 }
@@ -545,12 +619,24 @@ document.addEventListener('click', async ev => {
     case 'open-add': openSheet(null); break;
     case 'edit': { const src = (state.tab === 'trips' ? state.tripEntries : state.monthEntries) || []; const e = src.find(x => x.id === rest); if (e) openSheet(e); break }
     case 'sheet-close': closeSheet(); break;
-    case 'f-kind': syncForm(); state.form.kind = arg; renderSheet(); break;
+    case 'f-kind': syncForm(); state.form.kind = arg; if (arg === 'out' && !state.form.tplMode) { if (!state.form.id) state.form.receipt = true; fixCat(state.form) } renderSheet(); break;
     case 'f-cat': syncForm(); state.form.cat = rest; renderSheet(); break;
     case 'f-pur': syncForm(); state.form.purpose = rest; renderSheet(); break;
     case 'f-payer': syncForm(); state.form.payer = arg; renderSheet(); break;
     case 'f-receipt': syncForm(); state.form.receipt = !state.form.receipt; renderSheet(); break;
     case 'f-save': saveForm(); break;
+    case 'f-tpl': applyTemplate(S().templates.find(t => t.id === rest)); break;
+    case 'f-to-tpl': {
+      syncForm(); const f = state.form, s = S();
+      const def = f.kind === 'in' ? ((Calc.purOf(s, f.purpose) || {}).name || '入金') : (f.store || (Calc.catOf(s, f.cat) || {}).name || '支出');
+      const name = prompt('テンプレの名前', def); if (name === null) break;
+      const keep = { tplId: f.tplId }; f.tplId = null; await saveTemplate(name); f.tplId = keep.tplId; break;
+    }
+    case 'tpl-new': openSheet(arg === 'out' ? 'out' : 'in', null); break;
+    case 'tpl-edit': { const t = S().templates.find(x => x.id === rest); if (t) openSheet(null, t); break }
+    case 'tpl-delete':
+      if (confirm('このテンプレを削除します。これまでの記録は消えません。')) { const id = state.form.tplId; try { await saveSettingsWith(x => { x.templates = (x.templates || []).filter(t => t.id !== id) }); toast('テンプレを削除しました'); closeSheet() } catch (e) { toast(errMsg(e)) } } break;
+    case 'ldir': state.dateDir = arg === 'asc' ? 'asc' : 'desc'; LS.set('kakeibo-datedir', state.dateDir); render(); break;
     case 'f-delete':
       if (confirm('この記録を削除します。元に戻せません。')) { try { await Store.deleteEntry(state.form.id); toast('削除しました'); closeSheet() } catch (e) { toast(errMsg(e)) } } break;
     case 'scan': $('#rcpt').value = ''; $('#rcpt').click(); break;
@@ -565,12 +651,12 @@ document.addEventListener('click', async ev => {
     case 'trip-delete':
       if (confirm('この旅を削除します。旅の記録は「日々の暮らし」に移ります。')) { const id = state.tripId; state.tripId = null; subTrip(); render(); try { await Store.deleteTrip(id); toast('旅を削除しました') } catch (e) { toast(errMsg(e)) } } break;
     case 'me': state.me = arg; LS.set('kakeibo-me', arg); render(); break;
-    case 'set-add': { const d = state.draft, list = arg === 'cat' ? d.categories : d.purposes; list.push({ id: (arg === 'cat' ? 'c' : 'p') + Date.now().toString(36), name: arg === 'cat' ? '新しい項目' : '新しい用途', living: false }); render(); break }
-    case 'set-del': { const d = state.draft, list = arg === 'cat' ? d.categories : d.purposes; if (list.length <= 1) { toast('最低ひとつは残してください'); return } list.splice(Number(arg2), 1); render(); break }
+    case 'set-add': { const d = state.draft, list = arg === 'cat' ? d.categories : arg === 'trip' ? d.tripCategories : d.purposes; list.push({ id: (arg === 'cat' ? 'c' : arg === 'trip' ? 't' : 'p') + Date.now().toString(36), name: arg === 'pur' ? '新しい用途' : '新しい項目', living: false }); render(); break }
+    case 'set-del': { const d = state.draft, list = arg === 'cat' ? d.categories : arg === 'trip' ? d.tripCategories : d.purposes; if (list.length <= 1) { toast('最低ひとつは残してください'); return } list.splice(Number(arg2), 1); render(); break }
     case 'set-reset': state.draft = null; render(); break;
     case 'set-save': {
-      const d = state.draft; if (d.members.some(m => !m.name.trim()) || d.categories.some(c => !c.name.trim()) || d.purposes.some(p => !p.name.trim())) { toast('空の名前があります'); return }
-      try { const cur = S(), out = JSON.parse(JSON.stringify(d)); out.members.forEach((m, i) => { const t = cur.members[i] && cur.members[i].topic; if (t) m.topic = t; else delete m.topic }); out.notify = cur.notify; await Store.saveSettings(out); state.draft = null; toast('設定を保存しました') } catch (e) { toast(errMsg(e)) } break
+      const d = state.draft; if (d.members.some(m => !m.name.trim()) || d.categories.some(c => !c.name.trim()) || d.tripCategories.some(c => !c.name.trim()) || d.purposes.some(p => !p.name.trim())) { toast('空の名前があります'); return }
+      try { const cur = S(), out = JSON.parse(JSON.stringify(d)); out.members.forEach((m, i) => { const t = cur.members[i] && cur.members[i].topic; if (t) m.topic = t; else delete m.topic }); out.notify = cur.notify; out.templates = cur.templates; await Store.saveSettings(out); state.draft = null; toast('設定を保存しました') } catch (e) { toast(errMsg(e)) } break
     }
     case 'lby': state.listBy = arg; render(); break;
     case 'lsort': state.listSort = arg; LS.set('kakeibo-sort', arg); render(); break;
@@ -595,17 +681,20 @@ document.addEventListener('click', async ev => {
 document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.id === 'f-amount') { const n = Calc.toInt(t.value); t.value = n ? n.toLocaleString('ja-JP') : '' }
-  if (t.id === 'f-date' && state.form) { syncForm(); if (!state.form.tripTouched) { state.form.trip = tripForDate(t.value); const sel = $('#f-trip'); if (sel) sel.value = state.form.trip } }
+  if (t.id === 'f-date' && state.form) {
+    syncForm(); const f = state.form;
+    if (!f.tripTouched) { const was = f.trip; f.trip = tripForDate(t.value); if (was !== f.trip) { if (f.kind === 'out') fixCat(f); renderSheet() } }
+  }
   if (t.dataset && t.dataset.set && state.draft) {
     const i = Number(t.dataset.i), d = state.draft;
-    ({ 'member-name': () => d.members[i].name = t.value, 'cat-name': () => d.categories[i].name = t.value, 'pur-name': () => d.purposes[i].name = t.value,
+    ({ 'member-name': () => d.members[i].name = t.value, 'cat-name': () => d.categories[i].name = t.value, 'pur-name': () => d.purposes[i].name = t.value, 'trip-name': () => d.tripCategories[i].name = t.value,
       'cat-living': () => d.categories[i].living = t.checked, 'pur-living': () => d.purposes[i].living = t.checked }[t.dataset.set] || (() => {}))();
   }
 });
 document.addEventListener('change', ev => {
   const t = ev.target;
   if ((t.id === 'ef' || t.id === 'et') && t.value) { state.diff[t.id === 'ef' ? 'from' : 'to'] = t.value; loadEase() }
-  if (t.id === 'f-trip' && state.form) state.form.tripTouched = true;
+  if (t.id === 'f-trip' && state.form) { syncForm(); state.form.tripTouched = true; if (state.form.kind === 'out') fixCat(state.form); renderSheet() }
 });
 $('#rcpt').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) scanReceipt(f) });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.form) closeSheet() });

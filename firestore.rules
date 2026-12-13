@@ -13,7 +13,7 @@ service cloud.firestore {
 
     function validEntry(d) {
       return d.keys().hasOnly(['kind', 'amount', 'date', 'month', 'payer', 'memo', 'trip',
-                               'createdAt', 'cat', 'receipt', 'purpose', 'by'])
+                               'createdAt', 'cat', 'receipt', 'purpose', 'by', 'store'])
         && d.kind in ['out', 'in']
         && d.amount is int && d.amount > 0 && d.amount <= 100000000
         && d.date is string && d.date.size() == 10
@@ -21,7 +21,8 @@ service cloud.firestore {
         && d.payer in ['a', 'b']
         && d.memo is string && d.memo.size() <= 200
         && d.trip is string && d.trip.size() <= 64
-        && (!('by' in d) || d.by in ['a', 'b']);
+        && (!('by' in d) || d.by in ['a', 'b'])
+        && (!('store' in d) || (d.store is string && d.store.size() <= 60));
     }
 
     function validTrip(d) {
@@ -43,7 +44,8 @@ service cloud.firestore {
     match /households/{hid}/meta/{id} {
       allow read: if okId(hid) && id == 'settings';
       allow write: if okId(hid) && id == 'settings'
-        && request.resource.data.keys().hasOnly(['members', 'categories', 'purposes', 'notify']);
+        && request.resource.data.keys().hasOnly(['members', 'categories', 'purposes', 'notify',
+                                                   'tripCategories', 'templates']);
     }
   }
 }

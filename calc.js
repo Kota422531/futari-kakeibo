@@ -1,6 +1,6 @@
 /* ふたりの家計簿 — 計算ロジック(画面やデータ保存に依存しない部分) */
 var Calc = (function(){
-  function catOf(s,id){ return s.categories.find(function(c){return c.id===id}) }
+  function catOf(s,id){ return s.categories.find(function(c){return c.id===id}) || (s.tripCategories||[]).find(function(c){return c.id===id}) }
   function purOf(s,id){ return s.purposes.find(function(p){return p.id===id}) }
   function isLivingOut(e,s){ var c=catOf(s,e.cat); return e.kind==='out' && !e.trip && !!(c&&c.living) }
   function isLivingIn(e,s){ var p=purOf(s,e.purpose); return e.kind==='in' && !e.trip && !!(p&&p.living) }
@@ -38,7 +38,8 @@ var Calc = (function(){
   function groupByMonth(list, months){ var g={}; months.forEach(function(m){g[m]=[]}); list.forEach(function(e){ if(g[e.month]) g[e.month].push(e) }); return months.map(function(m){return {month:m,entries:g[m]}}) }
   /* 登録した人(古い記録は支払った人で代用) */
   function registrantOf(e){ return e.by || e.payer }
-  function filterBy(list, who){ return who==='all' ? list : list.filter(function(e){ return registrantOf(e)===who }) }
+  /* 支払った人(入金は入金した人)で絞り込む */
+  function filterBy(list, who){ return who==='all' ? list : list.filter(function(e){ return e.payer===who }) }
   function sortByCreated(list){ return list.slice().sort(function(a,b){ return (b.createdAt||0)-(a.createdAt||0) || (b.date||'').localeCompare(a.date||'') }) }
   function unseenFrom(list, me, since){ return list.filter(function(e){ return registrantOf(e)!==me && (e.createdAt||0)>since }) }
   function yen(n){ return '¥'+Math.round(Math.abs(n)).toLocaleString('ja-JP') }
